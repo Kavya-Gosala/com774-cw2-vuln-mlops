@@ -7,3 +7,4 @@ __pycache__/
 data/*.csv
 !data/vuln_v3_raw.csv
 !data/vulnerability_data_clean.csv
+.venv/
