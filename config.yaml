@@ -1,0 +1,34 @@
+# Central configuration: every script reads this file, so swapping the dataset
+# (e.g. to CISA KEV labels) or a threshold is a one-line, version-controlled change.
+data:
+  version: v3
+  raw_path: data/vuln_v3_raw.csv               # NVD + CISA KEV rebuild (Azure ML data asset v3)
+  prepared_path: data/prepared.csv
+  top_n: {vendor: 30, cwe: 25, assigner: 20}
+  id_col: cve_id
+  date_col: pub_date
+  target: is_exploited
+
+split:
+  # Time-based split: train on the past, test on the most recent year.
+  # A random split would leak future exploitation patterns into training.
+  test_start: "2025-01-01"    # train 2022-2024, test 2025
+  test_end: "2026-01-01"      # 2026 = new production data (drift + retraining demo);
+                              # recent CVEs also have had less time to reach KEV (label lag)
+
+training:
+  random_state: 42
+  top_k_fraction: 0.10        # patch teams can action ~10% of CVEs per cycle
+
+quality_gate:
+  min_roc_auc: 0.60           # absolute floor: candidate must beat chance clearly
+  min_pr_auc_lift: 1.5        # PR-AUC must be >= 1.5x the positive rate
+  max_regression: 0.02        # candidate may not be >0.02 ROC-AUC below production
+
+drift:
+  ks_pvalue: 0.05             # KS test significance level per feature
+  psi_threshold: 0.20         # PSI > 0.2 = significant shift (industry rule of thumb)
+  max_drifted_features: 3     # more than this triggers retraining
+
+mlflow:
+  experiment: cw2-vuln-exploit-prediction

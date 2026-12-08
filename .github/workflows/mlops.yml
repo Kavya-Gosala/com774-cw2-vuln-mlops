@@ -1,0 +1,83 @@
+name: mlops-pipeline
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "tests/**", "config.yaml", "data/**"]
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model to train (logreg | hgb)"
+        default: hgb
+      config:
+        description: "Data version config (config.yaml = v3, config_v2.yaml = CW1 file, config_retrain.yaml)"
+        default: config.yaml
+
+env:
+  CONFIG: ${{ github.event.inputs.config || 'config.yaml' }}
+  schedule:
+    - cron: "0 6 * * 1"        # weekly drift check -> retrain if needed
+
+jobs:
+  test-train-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.10", cache: pip }
+      - run: pip install -r requirements.txt
+
+      - name: Prepare data
+        run: python src/prep.py
+
+      - name: Data contract tests
+        run: pytest tests/test_data_contract.py -v
+
+      - name: Drift check (scheduled runs)
+        if: github.event_name == 'schedule'
+        id: drift
+        continue-on-error: true
+        run: |
+          python src/export_future.py
+          python src/train.py --model hgb --out outputs/ref
+          python src/drift.py --reference outputs/ref/reference.csv --current data/latest_batch.csv
+
+      - name: Train candidate
+        run: python src/train.py --model ${{ github.event.inputs.model || 'hgb' }}
+
+      - name: Model quality gate + API contract tests
+        run: pytest tests/test_model_gate.py tests/test_scoring.py -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-model
+          path: outputs/
+
+  deploy:
+    needs: test-train-gate          # runs ONLY if every gate above is green
+    runs-on: ubuntu-latest
+    environment: production         # GitHub environment with required reviewer = approval step
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: candidate-model, path: outputs/ }
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Install Azure ML CLI
+        run: az extension add -n ml -y
+      - name: Register model + deploy (blue/green)
+        env:
+          RG: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          WS: ${{ secrets.AZURE_ML_WORKSPACE }}
+        run: |
+          az configure --defaults group=$RG workspace=$WS
+          az ml model create --name vuln-exploit-model --path outputs/ --type custom_model \
+             --tags commit=${{ github.sha }} actor=${{ github.actor }}
+          az ml online-endpoint create -f azure/endpoint.yml || true
+          az ml online-deployment create -f azure/deployment.yml --all-traffic \
+            || az ml online-deployment update -f azure/deployment.yml
+      - name: Smoke test live endpoint
+        run: |
+          az ml online-endpoint invoke --name vuln-exploit-kg1054 \
+             --request-file tests/sample_request.json

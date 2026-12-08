@@ -1,0 +1,25 @@
+$schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
+# Runs prep + training on Azure ML compute; MLflow metrics appear under Jobs > Metrics.
+# Iterations (each one is a tracked job in the same experiment):
+#   v2 data:  az ml job create -f azure/train-job.yml --set inputs.data.path=azureml:vuln-exploit-data:2 \
+#               --set environment_variables.CONFIG=config_v2.yaml --set inputs.model=logreg   (then hgb)
+#   v3 data:  az ml job create -f azure/train-job.yml --set inputs.model=logreg                 (then hgb)
+#   retrain:  az ml job create -f azure/train-job.yml --set environment_variables.CONFIG=config_retrain.yaml --set inputs.model=hgb
+display_name: vuln-exploit-train
+experiment_name: cw2-vuln-exploit-prediction
+code: ..
+command: >-
+  python src/prep.py --input ${{inputs.data}} --output data/prepared.csv &&
+  python src/train.py --model ${{inputs.model}} --data data/prepared.csv --out ${{outputs.model_dir}}
+inputs:
+  data:
+    type: uri_file
+    path: azureml:vuln-exploit-data:3
+  model: logreg
+outputs:
+  model_dir:
+    type: uri_folder
+environment: azureml:vuln-mlops-env@latest
+environment_variables:
+  CONFIG: config.yaml
+compute: azureml:cpu-cluster        # Standard_DS11_v2, min nodes 0 (scales to zero = no idle cost)

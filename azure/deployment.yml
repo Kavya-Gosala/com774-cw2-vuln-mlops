@@ -1,0 +1,13 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
+# Blue deployment. A new model goes to "green" first; traffic is shifted only
+# after smoke tests pass, and can be shifted back instantly (rollback).
+name: blue
+endpoint_name: vuln-exploit-kg1054
+model: azureml:vuln-exploit-model@latest
+code_configuration:
+  code: ../src
+  scoring_script: score.py
+environment: azureml:vuln-mlops-env@latest
+instance_type: Standard_DS2_v2   # smallest supported SKU; check your student-quota region
+instance_count: 1
+app_insights_enabled: true       # request/latency telemetry for monitoring

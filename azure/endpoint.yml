@@ -1,0 +1,3 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineEndpoint.schema.json
+name: vuln-exploit-kg1054      # must be unique in the Azure region; add your initials if taken
+auth_mode: key                   # requests without the key are rejected (security test)

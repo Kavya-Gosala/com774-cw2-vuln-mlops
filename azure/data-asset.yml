@@ -1,0 +1,8 @@
+$schema: https://azuremlschemas.azureedge.net/latest/data.schema.json
+# Versioned data asset (v2 = CW1 clean output). Bump the version for every new snapshot;
+# Azure ML records which version each training job consumed (lineage).
+name: vuln-exploit-data
+version: "2"
+type: uri_file
+path: ../data/vulnerability_data_clean.csv
+description: CW1 cleaned vulnerability dataset (NVD/GHSA features, is_exploited target)

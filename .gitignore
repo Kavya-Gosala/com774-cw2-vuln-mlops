@@ -1,0 +1,9 @@
+mlruns/
+mlflow.db
+outputs*/
+production/model*
+__pycache__/
+.pytest_cache/
+data/*.csv
+!data/vuln_v3_raw.csv
+!data/vulnerability_data_clean.csv
