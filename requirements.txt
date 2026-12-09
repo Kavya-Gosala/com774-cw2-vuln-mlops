@@ -1,5 +1,6 @@
 # Pinned to the SAME versions as azure/conda.yml so a model trained locally or in
 # GitHub Actions unpickles cleanly in the Azure serving container. Use Python 3.10 or 3.11.
+setuptools==69.5.1
 pandas==2.2.2
 numpy==1.26.4
 scikit-learn==1.4.2

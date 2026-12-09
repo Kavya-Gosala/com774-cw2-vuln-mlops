@@ -4,6 +4,7 @@ dependencies:
   - python=3.10
   - pip
   - pip:
+      - setuptools==69.5.1
       - pandas==2.2.2
       - numpy==1.26.4
       - scikit-learn==1.4.2

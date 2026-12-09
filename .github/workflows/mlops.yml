@@ -1,22 +1,28 @@
 name: mlops-pipeline
 
+# Hybrid CI/CD: GitHub runs tests, training and the quality gate, then waits for a
+# human approval and publishes the approved model package with an audit record.
+# Deployment to Azure is run by the operator in Azure Cloud Shell, because the
+# university tenant does not allow service principals (CI cannot hold Azure credentials).
+
 on:
   push:
     branches: [main]
-    paths: ["src/**", "tests/**", "config.yaml", "data/**"]
+    paths: ["src/**", "tests/**", "config*.yaml", "data/**"]
   workflow_dispatch:
     inputs:
       model:
         description: "Model to train (logreg | hgb)"
         default: hgb
       config:
-        description: "Data version config (config.yaml = v3, config_v2.yaml = CW1 file, config_retrain.yaml)"
+        description: "Data version (config.yaml = v3, config_v2.yaml = CW1 file, config_retrain.yaml = retrain)"
         default: config.yaml
+  schedule:
+    - cron: "0 6 * * 1"
 
 env:
   CONFIG: ${{ github.event.inputs.config || 'config.yaml' }}
-  schedule:
-    - cron: "0 6 * * 1"        # weekly drift check -> retrain if needed
+  MODEL: ${{ github.event.inputs.model || 'hgb' }}
 
 jobs:
   test-train-gate:
@@ -33,17 +39,16 @@ jobs:
       - name: Data contract tests
         run: pytest tests/test_data_contract.py -v
 
-      - name: Drift check (scheduled runs)
+      - name: Drift check (scheduled runs only)
         if: github.event_name == 'schedule'
-        id: drift
         continue-on-error: true
         run: |
           python src/export_future.py
           python src/train.py --model hgb --out outputs/ref
           python src/drift.py --reference outputs/ref/reference.csv --current data/latest_batch.csv
 
-      - name: Train candidate
-        run: python src/train.py --model ${{ github.event.inputs.model || 'hgb' }}
+      - name: Train candidate model
+        run: python src/train.py --model "$MODEL"
 
       - name: Model quality gate + API contract tests
         run: pytest tests/test_model_gate.py tests/test_scoring.py -v
@@ -53,31 +58,53 @@ jobs:
           name: candidate-model
           path: outputs/
 
-  deploy:
-    needs: test-train-gate          # runs ONLY if every gate above is green
+  approve-and-release:
+    needs: test-train-gate
     runs-on: ubuntu-latest
-    environment: production         # GitHub environment with required reviewer = approval step
+    environment: production
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: candidate-model, path: outputs/ }
-      - uses: azure/login@v2
+
+      - name: Write release manifest (audit record)
+        run: |
+          python - <<'EOF'
+          import json, os, hashlib, datetime
+          m = json.load(open("outputs/metrics.json"))
+          sha = hashlib.sha256(open("outputs/model.joblib", "rb").read()).hexdigest()[:16]
+          manifest = {
+              "approved_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "approved_by": os.environ["GITHUB_ACTOR"],
+              "commit": os.environ["GITHUB_SHA"],
+              "workflow_run": os.environ["GITHUB_RUN_ID"],
+              "config": os.environ["CONFIG"],
+              "model_type": os.environ["MODEL"],
+              "model_sha256": sha,
+              "metrics": m,
+          }
+          json.dump(manifest, open("outputs/release_manifest.json", "w"), indent=2)
+          print(json.dumps(manifest, indent=2))
+          EOF
+
+      - uses: actions/upload-artifact@v4
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-      - name: Install Azure ML CLI
-        run: az extension add -n ml -y
-      - name: Register model + deploy (blue/green)
-        env:
-          RG: ${{ secrets.AZURE_RESOURCE_GROUP }}
-          WS: ${{ secrets.AZURE_ML_WORKSPACE }}
+          name: approved-release-${{ github.run_number }}
+          path: outputs/
+
+      - name: Deployment instructions for the operator
         run: |
-          az configure --defaults group=$RG workspace=$WS
-          az ml model create --name vuln-exploit-model --path outputs/ --type custom_model \
-             --tags commit=${{ github.sha }} actor=${{ github.actor }}
-          az ml online-endpoint create -f azure/endpoint.yml || true
-          az ml online-deployment create -f azure/deployment.yml --all-traffic \
-            || az ml online-deployment update -f azure/deployment.yml
-      - name: Smoke test live endpoint
-        run: |
-          az ml online-endpoint invoke --name vuln-exploit-kg1054 \
-             --request-file tests/sample_request.json
+          {
+            echo "## Approved release #${{ github.run_number }}"
+            echo ""
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            python -c "import json;m=json.load(open('outputs/metrics.json'));[print(f'| {k} | {v:.4f} |') for k,v in m.items()]"
+            echo ""
+            echo "### Deploy in Azure Cloud Shell"
+            echo '```bash'
+            echo "az ml model create --name vuln-exploit-model --type custom_model --path <approved-release folder> --tags commit=${GITHUB_SHA::7} run=${{ github.run_number }}"
+            echo "az ml online-deployment update -f azure/deployment.yml"
+            echo "az ml online-endpoint invoke -n vuln-exploit-kg1054 --request-file tests/sample_request.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
